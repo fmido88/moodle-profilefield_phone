@@ -35,6 +35,10 @@ class profile_define_phone extends profile_define_base {
      * @param MoodleQuickForm $mform instance of the moodleform class
      */
     public function define_form_specific($mform) {
+        // There is no default number, but core expects this value from the form.
+        $mform->addElement('hidden', 'defaultdata', '');
+        $mform->setType('defaultdata', PARAM_TEXT);
+
         // Associated phone field.
         $phones = [
             ''       => get_string('none'),
@@ -101,8 +105,6 @@ class profile_define_phone extends profile_define_base {
 
         $data = (object)$data;
 
-        // There is no default value in this form, but core expects it.
-        $data->defaultdata ??= '';
         $data->param1 ??= 0;
         $data->param3 ??= 0;
         $data->param5 ??= 0;
