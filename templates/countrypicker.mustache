@@ -1,0 +1,65 @@
+{{!
+    This file is part of Moodle - https://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <https://www.gnu.org/licenses/>.
+}}
+{{!
+    @template profilefield_phone/countrypicker
+
+    Searchable list of countries with their calling codes, replaces the select element of the country code.
+
+    Context variables required for this template:
+    * id - Unique id, prefix of the ids of the inner elements.
+    * flags - If the flags should be shown.
+    * countries - List of countries, each has value, name, code, search and flagurl.
+
+    Example context (json):
+    {
+        "id": "phone1",
+        "flags": false,
+        "countries": [
+            {"value": "EG", "name": "Egypt", "code": "20", "search": "egypt eg +20", "flagurl": ""},
+            {"value": "GB", "name": "United Kingdom", "code": "44", "search": "united kingdom gb +44", "flagurl": ""}
+        ]
+    }
+}}
+<div class="profilefield-phone-picker" data-region="phone-country-picker">
+    <button type="button" class="form-control profilefield-phone-toggle" id="{{id}}_toggle" data-action="toggle-countries"
+            aria-haspopup="listbox" aria-expanded="false" aria-controls="{{id}}_dropdown">
+        {{#flags}}<img class="profilefield-phone-flag" data-region="selected-flag" src="data:," alt="" hidden>{{/flags}}
+        <span data-region="selected-code" aria-hidden="true"></span>
+        <span class="visually-hidden sr-only" data-region="selected-name"></span>
+        <span class="profilefield-phone-caret" aria-hidden="true"></span>
+    </button>
+    <div class="profilefield-phone-dropdown" id="{{id}}_dropdown" data-region="countries-dropdown" hidden>
+        <input type="text" class="form-control" id="{{id}}_search" data-region="countries-search" autocomplete="off"
+               role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="{{id}}_list"
+               aria-label="{{#str}}searchcountry, profilefield_phone{{/str}}"
+               placeholder="{{#str}}searchcountry, profilefield_phone{{/str}}">
+        <ul class="profilefield-phone-list" id="{{id}}_list" role="listbox"
+            aria-label="{{#str}}countrycode, profilefield_phone{{/str}}">
+            {{#countries}}
+            <li class="profilefield-phone-country" role="option" aria-selected="false" id="{{id}}_{{value}}"
+                data-value="{{value}}" data-search="{{search}}">
+                {{#flags}}<img class="profilefield-phone-flag" src="{{flagurl}}" alt="" loading="lazy">{{/flags}}
+                <span class="profilefield-phone-name">{{name}}</span>
+                <span class="profilefield-phone-code" dir="ltr">+{{code}}</span>
+            </li>
+            {{/countries}}
+        </ul>
+        <div class="profilefield-phone-empty" data-region="no-countries" role="status" hidden>
+            {{#str}}nocountries, profilefield_phone{{/str}}
+        </div>
+    </div>
+</div>

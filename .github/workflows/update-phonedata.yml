@@ -1,0 +1,66 @@
+# Builds data/phonedata.json weekly from the latest libphonenumber metadata.
+#
+# The sites using the plugin download the file from the main branch by a weekly scheduled task.
+name: Update the phone data
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-phonedata
+
+jobs:
+  update:
+    if: github.repository == 'fmido88/moodle-profilefield_phone'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the main branch
+        uses: actions/checkout@v6
+        with:
+          ref: main
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Build the file from the latest metadata
+        run: |
+          composer require --no-interaction --working-dir="$(mktemp -d "$RUNNER_TEMP/lib.XXXX" | tee "$RUNNER_TEMP/libdir")" \
+              giggsey/libphonenumber-for-php-lite
+          php .github/scripts/build-phonedata.php "$(cat "$RUNNER_TEMP/libdir")/vendor" data/phonedata.json
+
+      - name: Check the file as the sites do
+        run: |
+          php -r '
+              define("PARAM_ALPHA", "alpha");
+              function clean_param($value) { return $value; }
+              require("classes/local/numbering.php");
+              require("classes/local/metadata.php");
+              $data = json_decode(file_get_contents("data/phonedata.json"), true);
+              profilefield_phone\local\metadata::check($data);
+              echo "Version {$data["version"]} is valid.\n";
+              file_put_contents(getenv("GITHUB_ENV"), "DATA_VERSION={$data["version"]}\n", FILE_APPEND);
+          '
+
+      - name: Commit the changes
+        run: |
+          if git diff --quiet -- data/phonedata.json; then
+              echo "No changes."
+              exit 0
+          fi
+          php -r '
+              $xml = file_get_contents("thirdpartylibs.xml");
+              $pattern = "~(<location>data/phonedata.json</location>.*?<version>)[^<]*~s";
+              file_put_contents("thirdpartylibs.xml", preg_replace($pattern, "\${1}" . getenv("DATA_VERSION"), $xml));
+          '
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update the phone data to libphonenumber $DATA_VERSION" -- data/phonedata.json thirdpartylibs.xml
+          git push

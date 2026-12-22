@@ -40,7 +40,6 @@ class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
     \core_privacy\local\request\plugin\provider {
-
     /**
      * Returns meta data about this system.
      *
@@ -52,7 +51,7 @@ class provider implements
             'userid' => 'privacy:metadata:profilefield_phone:userid',
             'fieldid' => 'privacy:metadata:profilefield_phone:fieldid',
             'data' => 'privacy:metadata:profilefield_phone:data',
-            'dataformat' => 'privacy:metadata:profilefield_phone:dataformat'
+            'dataformat' => 'privacy:metadata:profilefield_phone:dataformat',
         ], 'privacy:metadata:profilefield_phone:tableexplanation');
     }
 
@@ -73,7 +72,7 @@ class provider implements
         $params = [
             'userid' => $userid,
             'contextlevel' => CONTEXT_USER,
-            'datatype' => 'phone'
+            'datatype' => 'phone',
         ];
         $contextlist = new contextlist();
         $contextlist->add_from_sql($sql, $params);
@@ -102,7 +101,7 @@ class provider implements
 
         $params = [
             'userid' => $context->instanceid,
-            'datatype' => 'phone'
+            'datatype' => 'phone',
         ];
 
         $userlist->add_from_sql('userid', $sql, $params);
@@ -123,7 +122,7 @@ class provider implements
                     $data = (object) [
                         'name' => $result->name,
                         'description' => $result->description,
-                        'data' => $result->data
+                        'data' => $result->data,
                     ];
                     \core_privacy\local\request\writer::with_context($context)->export_data([
                         get_string('pluginname', 'profilefield_phone'), $result->name], $data);
@@ -182,7 +181,7 @@ class provider implements
 
         $params = [
             'userid' => $userid,
-            'datatype' => 'phone'
+            'datatype' => 'phone',
         ];
 
         $DB->delete_records_select('user_info_data', "fieldid IN (
@@ -206,7 +205,7 @@ class provider implements
                        AND uif.datatype = :datatype";
         $params = [
             'userid' => $userid,
-            'datatype' => 'phone'
+            'datatype' => 'phone',
         ];
 
         return $DB->get_records_sql($sql, $params);

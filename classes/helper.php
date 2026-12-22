@@ -241,7 +241,7 @@ class helper {
      *   alpha2/code from the default country, leading to an invalid combination
      * - No country info was extracted at all
      *
-     * @param  string     $rawdata The original raw input string.
+     * @param  ?string    $rawdata The original raw input string.
      * @param  string|int $number  The number as parsed by get_data_from_string.
      * @param  string|int $code    The code as parsed by get_data_from_string.
      * @return bool

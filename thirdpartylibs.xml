@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<libraries>
+    <library>
+        <location>pix/flags</location>
+        <name>flag-icons</name>
+        <description>Flags of the countries in SVG format, optimised by SVGO.</description>
+        <version>7.9.0</version>
+        <license>MIT</license>
+        <repository>https://github.com/lipis/flag-icons</repository>
+    </library>
+    <library>
+        <location>data/phonedata.json</location>
+        <name>libphonenumber metadata</name>
+        <description>Numbering rules of all regions, converted to JSON by .github/scripts/build-phonedata.php.</description>
+        <version>9.0.46</version>
+        <license>Apache</license>
+        <licenseversion>2.0</licenseversion>
+        <repository>https://github.com/giggsey/libphonenumber-for-php-lite</repository>
+    </library>
+</libraries>

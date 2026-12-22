@@ -25,7 +25,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'profilefield_phone';
-$plugin->release = '1.2.7';
-$plugin->version = 2026082300;
+$plugin->release = '2.0.0';
+$plugin->version = 2026122300;
 $plugin->requires = 2022112800;
+$plugin->supported = [401, 503];
 $plugin->maturity = MATURITY_STABLE;

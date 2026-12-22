@@ -73,29 +73,28 @@ class phone {
     ): void {
         global $PAGE;
 
-        $options = [
-            'multiple'          => false,
-            'noselectionstring' => '',
-            'casesensitive'     => false,
-            'placeholder'       => get_string('code', 'profilefield_phone'),
-            'class'             => 'country-select-autocomplete',
-        ];
+        $country = $mform->createElement('select', 'code', get_string('countrycode', 'profilefield_phone'));
+        $country->addOption(get_string('selectcountry', 'profilefield_phone'), '');
 
-        $autocomplete = $mform->createElement('autocomplete', 'code', '', self::get_country_codes_options($fullstring), $options);
-
-        $phoneinputattr = [
-            'size'        => 20,
-            'placeholder' => $visiblename,
-            'class'       => 'phone-number-input',
-        ];
-        $phoneinput = $mform->createElement('text', 'number', '', $phoneinputattr);
-
-        $group = [$autocomplete, $phoneinput];
-
-        // Phone numbers always ltr.
-        if ($PAGE->theme->get_rtl_mode() || right_to_left()) {
-            $group = array_reverse($group);
+        foreach (self::get_country_codes_options($fullstring) as $alpha2 => $name) {
+            $region = metadata::get_region($alpha2);
+            $country->addOption($name, $alpha2, [
+                'data-code'    => $region['country_code'],
+                'data-main'    => (int)$region['main'],
+                'data-example' => self::get_example_number($alpha2),
+            ]);
         }
+
+        $phoneinput = $mform->createElement('text', 'number', get_string('phonenumber', 'profilefield_phone'), [
+            'size'         => 20,
+            'maxlength'    => 40,
+            'inputmode'    => 'tel',
+            'autocomplete' => 'tel',
+            'dir'          => 'ltr',
+        ]);
+
+        // The styles keep the code before the number in the right to left languages too.
+        $group = [$country, $phoneinput];
 
         $classes = 'profilefield_phone phone-input-group';
         $mform->addGroup($group, $element, $visiblename, null, true, ['class' => $classes]);
@@ -128,8 +127,8 @@ class phone {
             if (\strlen((string)$defaultcountry) === 2) {
                 if ($forcecountry) {
                     $mform->setDefault($element, ['code' => $defaultcountry]);
-                    $autocomplete->freeze();
-                    $autocomplete->setPersistantFreeze(false);
+                    $country->freeze();
+                    $country->setPersistantFreeze(false);
                     $mform->addElement('hidden', "{$element}[code]", $defaultcountry);
                     $mform->setType("{$element}[code]", PARAM_ALPHA);
                 } else {
@@ -141,6 +140,7 @@ class phone {
         $PAGE->requires->js_call_amd('profilefield_phone/form', 'init', [
             'name'   => $element,
             'formid' => $mform->getAttribute('id'),
+            'flags'  => $showflags,
         ]);
     }
 

@@ -76,7 +76,7 @@ class update_phone_data extends \core\task\scheduled_task {
         $info = $curl->get_info();
         if ($curl->get_errno() || (int)($info['http_code'] ?? 0) !== 200) {
             $reason = $curl->error ?: 'HTTP ' . ($info['http_code'] ?? 0);
-            throw new \moodle_exception('cannotdownloaddata', 'profilefield_phone', '', null, 'Phone data download failed: ' . $reason);
+            throw new \moodle_exception('cannotdownloaddata', 'profilefield_phone', '', null, $reason);
         }
 
         return $content;
