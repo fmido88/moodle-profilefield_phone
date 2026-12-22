@@ -35,7 +35,7 @@ use profilefield_phone\phone;
 class profile_field_phone extends profile_field_base {
     /**
      * The phone number.
-     * @var ?int
+     * @var ?string
      */
     public $number = null;
 
@@ -52,33 +52,39 @@ class profile_field_phone extends profile_field_base {
     public $alpha2 = null;
 
     /**
+     * The data as stored in the database.
+     * @var ?string
+     */
+    protected $storeddata = null;
+
+    /**
+     * The value of $this->data after parsing the stored data.
+     * @var ?string
+     */
+    protected $parseddata = null;
+
+    /**
      * Sets user id and user data for the field.
      *
      * @param mixed $data
      * @param int   $dataformat
      */
     public function set_user_data($data, $dataformat = 1) {
-        $this->data       = $data;
         $this->dataformat = $dataformat;
+        $this->storeddata = $data === null ? null : (string)$data;
 
-        // Try the internal format parser first.
         $numbers      = helper::get_data_from_string($data ?? '');
         $this->number = $numbers['number'];
         $this->code   = $numbers['code'];
         $this->alpha2 = $numbers['alpha2'];
 
-        // If the result looks wrong (e.g. number still contains the country code prefix,
-        // or no country info was found), try parsing as an international number.
-        if (helper::should_try_international_parse($data, $this->number, $this->code)) {
-            $parsed = helper::parse_international_number($data, false);
-            if ($parsed !== null) {
-                $this->number = $parsed['number'];
-                $this->code   = $parsed['country_code'];
-                $this->alpha2 = $parsed['alpha2'];
-            }
+        if (ctype_digit((string)$this->number) && ctype_digit((string)$this->code)) {
+            $this->data = '+' . $this->code . $this->number;
+        } else {
+            $this->data = $data ?? '';
         }
 
-        $this->data = $this->display_data(false);
+        $this->parseddata = $this->data;
     }
 
     /**
@@ -95,7 +101,10 @@ class profile_field_phone extends profile_field_base {
             $this->inputname,
             format_string($this->field->name),
             $required,
-            phone::get_default_country($this->userid)
+            phone::get_default_country($this->userid),
+            true,
+            false,
+            !empty($this->field->param1)
         );
     }
 
@@ -119,24 +128,17 @@ class profile_field_phone extends profile_field_base {
 
     /**
      * Display the data for this field.
-     * @param  bool   $reset Reset the data or no, required for single construction of the class
-     *                       for multiple users.
+     * @param  bool   $reset Parse the data again if it was changed from outside, required for single construction
+     *                       of the class for multiple users.
      * @return string
      */
     public function display_data($reset = true) {
-        if ($reset && !empty($this->data)) {
+        if ($reset && $this->data !== $this->parseddata) {
             $this->set_user_data($this->data);
         }
 
-        if (empty($this->number) || (!empty($this->data) && strpos((string)$this->data, '+') === 0)) {
-            return $this->data ?? '';
-        }
-
-        if (!empty($this->code)) {
-            return '+' . $this->code . (int)$this->number;
-        }
-
-        return $this->number;
+        // Anything other than a phone number is not trusted.
+        return s($this->data ?? '');
     }
 
     /**
@@ -146,7 +148,7 @@ class profile_field_phone extends profile_field_base {
      */
     public function edit_field_set_default($mform) {
 
-        $defcountry = $this->alpha2 ?? phone::get_default_country($this->userid);
+        $defcountry = $this->alpha2 ?: phone::get_default_country($this->userid);
         if (!empty($this->data)) {
             $data = [
                 'code'   => $defcountry,
@@ -179,101 +181,138 @@ class profile_field_phone extends profile_field_base {
      * This should be converted to the respective option string to be saved in database
      * Overwrites base class accessor method.
      *
-     * @param  mixed    $data       The key returned from the select input in the form
+     * @param  mixed    $data       The submitted country and number, or a string from the CSV files and web services
      * @param  stdClass $datarecord The object that will be used to save the record
      * @return mixed    Data or null
      */
     public function edit_save_data_preprocess($data, $datarecord) {
-        global $DB;
-
-        if (is_string($data)) {
-            return $this->preprocess_string_data($data);
-        }
-
-        $number = $data['number'] ?? '';
-        $alpha2 = $data['code'] ?? '';
-
-        if (empty($number)) {
+        $value = $this->get_submitted_value($data);
+        if ($value === null) {
             return '';
         }
 
-        if (!phone::validate_number($alpha2, $number, !empty($this->field->param3), false, true)) {
-            return '';
-        }
+        // The object now holds the new number, but $this->data is updated after saving.
+        [$this->number, $this->code, $this->alpha2] = [$value['number'], $value['code'], $value['alpha2']];
 
-        $areacode = phone::get_phone_code_from_country($alpha2);
-        if ($areacode === null) {
-            return '';
-        }
-
-        $this->number = $number;
-        $this->code   = $areacode;
-        $this->alpha2 = $alpha2;
-
-        return helper::build_internal_format($alpha2, $areacode, $number);
+        return $value['stored'];
     }
 
     /**
-     * Process string data (e.g. from CSV import) into the internal storage format.
+     * Turn the submitted data to the internal storage format.
      *
-     * Accepts multiple input formats:
+     * Accepts the array submitted by the form or a string (e.g. from CSV import) in one of these formats:
      * - Internal format: (DE)-49-1734567890
      * - Display format:  +491734567890 or 00491734567890
      * - With separators: +49 173 456 7890
      * - Alpha2 prefix:   DE-1734567890
+     * - Local number in the default country.
      *
-     * @param  string $data The raw string data.
-     * @return string The data in internal format or empty string.
+     * @param  mixed      $data
+     * @return array|null of stored, number, code and alpha2, or null if it is empty or not valid.
      */
-    protected function preprocess_string_data($data) {
-        $data = trim($data);
-
-        if ($data === '') {
-            return '';
-        }
-
+    protected function get_submitted_value($data): ?array {
         $ismobile = !empty($this->field->param3);
 
-        // 1. Try parsing as international number first (most common CSV format).
-        //    This handles +41..., 0041..., 41..., etc.
-        $international = helper::parse_international_number($data, $ismobile);
-        if ($international !== null) {
-            $this->number = $international['number'];
-            $this->code   = $international['country_code'];
-            $this->alpha2 = $international['alpha2'];
-            return helper::build_internal_format($international['alpha2'], $international['country_code'], $international['number']);
+        if (is_array($data) || is_object($data)) {
+            $data   = (array)$data;
+            $alpha2 = strtoupper(trim((string)($data['code'] ?? '')));
+            $number = trim((string)($data['number'] ?? ''));
+        } else {
+            $data   = trim((string)$data);
+            $parsed = helper::get_data_from_string($data, phone::get_default_country((int)$this->userid));
+            $alpha2 = $parsed['alpha2'];
+            $number = (string)$parsed['number'];
         }
 
-        // 2. Try the internal format parser for (alpha2)-code-number and alpha2-number.
-        $parsed = helper::get_data_from_string($data);
-        if (!empty($parsed['number']) && !empty($parsed['alpha2']) && !empty($parsed['code'])) {
-            if (phone::validate_number($parsed['alpha2'], $parsed['number'], $ismobile, false, true)) {
-                $this->number = $parsed['number'];
-                $this->code   = $parsed['code'];
-                $this->alpha2 = $parsed['alpha2'];
-                return helper::build_internal_format($parsed['alpha2'], $parsed['code'], $parsed['number']);
-            }
+        if ($number === '') {
+            return null;
         }
 
-        // Could not parse - return empty to prevent storing invalid data.
-        return '';
+        // The rules may change over time, so the number which was accepted before is kept as long as it is not changed.
+        if ($this->is_stored_number($alpha2, $number)) {
+            return [
+                'stored' => $this->storeddata,
+                'number' => $number,
+                'code'   => phone::get_phone_code_from_country($alpha2) ?? '',
+                'alpha2' => $alpha2,
+            ];
+        }
+
+        if (is_string($data) && !preg_match('/^\(?[a-z]/i', $data)) {
+            // The country is not given explicitly, so it is the one owning the number.
+            $valid = phone::validate_whole_number($data, $ismobile);
+            $alpha2 = $valid['alpha2'] ?? '';
+        } else {
+            $valid = $alpha2 === '' ? false : phone::validate_number($alpha2, $number, $ismobile, true, true);
+        }
+
+        if (!$valid) {
+            return null;
+        }
+
+        return [
+            'stored' => helper::build_internal_format($alpha2, $valid['country_code'], $valid['number']),
+            'number' => $valid['number'],
+            'code'   => $valid['country_code'],
+            'alpha2' => $alpha2,
+        ];
     }
+
+    /**
+     * Check if the number is the one already stored for this user.
+     * @param  string $alpha2
+     * @param  string $number
+     * @return bool
+     */
+    protected function is_stored_number(string $alpha2, string $number): bool {
+        if ((string)$this->storeddata === '' || !preg_match('/^\([A-Z]{2}\)-\d+-/', $this->storeddata)) {
+            return false;
+        }
+
+        $current = helper::get_data_from_string($this->storeddata);
+        return $current['alpha2'] === $alpha2
+            && phone::normalize_digits($number) !== ''
+            && phone::normalize_digits((string)$current['number']) === phone::normalize_digits($number);
+    }
+
 
     /**
      * Saves the data coming from form.
      * @param stdClass $usernew data coming from the form
      */
     public function edit_save_data($usernew) {
+        global $CFG, $DB;
+
+        $oldphone = (string)$this->data;
         parent::edit_save_data($usernew);
 
+        if (!isset($usernew->{$this->inputname})) {
+            return;
+        }
+
+        $this->set_user_data($usernew->{$this->inputname});
+
         // Save associated field.
-        if (!empty($this->field->param4) && !empty($usernew->{$this->inputname})) {
-            $usernew->{$this->field->param4} = $this->display_data();
-            if (class_exists('\core\user') && method_exists('\core\user', 'update_user')) {
-                \core\user::update_user($usernew, false, false);
-            } else {
-                user_update_user($usernew, false, false);
-            }
+        $linked = $this->field->param4 ?? '';
+        if (!in_array($linked, ['phone1', 'phone2'], true)) {
+            return;
+        }
+
+        $newphone = (string)$this->data;
+        $current = (string)$DB->get_field('user', $linked, ['id' => $usernew->id]);
+
+        // Clear it only if it still has the number removed from here.
+        if ($newphone === $current || ($newphone === '' && ($oldphone === '' || $current !== $oldphone))) {
+            return;
+        }
+
+        $usernew->$linked = $newphone;
+        $update = (object)['id' => $usernew->id, $linked => $newphone];
+        if (method_exists('\core\user', 'update_user')) {
+            \core\user::update_user($update, false, false);
+        } else {
+            require_once($CFG->dirroot . '/user/lib.php');
+            user_update_user($update, false, false);
         }
     }
 
@@ -286,7 +325,7 @@ class profile_field_phone extends profile_field_base {
      * @param stdClass $user User object.
      */
     public function edit_load_user_data($user) {
-        if ($this->data !== null) {
+        if ($this->data !== null && $this->data !== '') {
             $user->{$this->inputname} = [
                 'number' => $this->number,
                 'code'   => $this->alpha2,
@@ -329,105 +368,72 @@ class profile_field_phone extends profile_field_base {
      * @return array    error messages for the form validation
      */
     public function edit_validate_field($usernew) {
+        $submitted = $usernew->{$this->inputname} ?? '';
+        $value = $this->get_submitted_value($submitted);
+
+        if ($value === null) {
+            if (is_array($submitted) || is_object($submitted)) {
+                $submitted = ((array)$submitted)['number'] ?? '';
+            }
+
+            if (trim((string)$submitted) === '' && !$this->is_required()) {
+                return [];
+            }
+
+            return [$this->inputname => $this->get_error_message($usernew->{$this->inputname} ?? '')];
+        }
+
+        if ($this->is_unique() && $this->is_used_by_others($value, (int)($usernew->id ?? 0))) {
+            return [$this->inputname => get_string('valuealreadyused')];
+        }
+
+        return [];
+    }
+
+    /**
+     * Error message for a number which is not valid, with an example of what is expected.
+     * @param  mixed  $submitted
+     * @return string
+     */
+    protected function get_error_message($submitted): string {
+        $submitted = is_object($submitted) ? (array)$submitted : $submitted;
+        if (is_array($submitted)) {
+            if (trim((string)($submitted['number'] ?? '')) === '') {
+                return get_string('required');
+            }
+
+            $example = phone::get_example_number((string)($submitted['code'] ?? ''), !empty($this->field->param3));
+            if ($example !== '') {
+                $string = empty($this->field->param3) ? 'invalidnumberexample' : 'invalidmobileexample';
+                return get_string($string, 'profilefield_phone', $example);
+            }
+        }
+
+        return get_string('profileinvaliddata', 'admin');
+    }
+
+    /**
+     * Check if another user has the same number.
+     * @param  array $value  from get_submitted_value
+     * @param  int   $userid
+     * @return bool
+     */
+    protected function is_used_by_others(array $value, int $userid): bool {
         global $DB;
 
-        $errors = [];
+        // Older versions stored whatever the user typed, with the trunk prefix or not.
+        $forms = array_unique([
+            $value['stored'],
+            helper::build_internal_format($value['alpha2'], $value['code'], $value['number']),
+            helper::build_internal_format($value['alpha2'], $value['code'], '0' . $value['number']),
+            '+' . $value['code'] . $value['number'],
+        ]);
 
-        $alpha2 = '';
-        $code   = '';
-        $number = '';
-        $value  = '';
+        $compare = $DB->sql_compare_text('data', 255);
+        [$insql, $params] = $DB->get_in_or_equal(array_values($forms), SQL_PARAMS_NAMED);
+        $params += ['fieldid' => $this->field->id, 'userid' => $userid];
 
-        $ismobile = !empty($this->field->param3);
-
-        // Get input value.
-        if (isset($usernew->{$this->inputname})) {
-            if (is_string($usernew->{$this->inputname})) {
-                // String input (e.g. from CSV import).
-                // Use the same parsing strategy as preprocess_string_data:
-                // try international format first, then internal format.
-                $rawstring = trim($usernew->{$this->inputname});
-
-                // 1. Try international format (+41..., 0041..., 41..., etc.).
-                $international = helper::parse_international_number($rawstring, $ismobile);
-                if ($international !== null) {
-                    $alpha2 = $international['alpha2'];
-                    $code   = $international['country_code'];
-                    $number = $international['number'];
-                    $value  = helper::build_internal_format($alpha2, $code, $number);
-                } else {
-                    // 2. Try internal format via get_data_from_string.
-                    $data   = helper::get_data_from_string($rawstring);
-                    $alpha2 = $data['alpha2'];
-                    $number = $data['number'];
-                    $code   = $data['code'];
-
-                    if (!empty($alpha2) && !empty($code) && !empty($number)) {
-                        $value = helper::build_internal_format($alpha2, $code, $number);
-                    }
-                }
-            } else {
-                $number = $usernew->{$this->inputname}['number'] ?? null;
-
-                if (!empty($number)) {
-                    $alpha2 = $usernew->{$this->inputname}['code'] ?? '';
-                    $code   = phone::get_phone_code_from_country($alpha2) ?? '';
-
-                    if (!empty($code)) {
-                        $value = helper::build_internal_format($alpha2, $code, $number);
-                    }
-                }
-            }
-        }
-
-        if (empty($value)) {
-            $value = '';
-        }
-
-        if ($this->is_required() || !empty($number)) {
-            $countrycode = !empty($alpha2) ? phone::get_phone_code_from_country($alpha2) : null;
-            $valid = $countrycode !== null && phone::validate_number($alpha2, $number, $ismobile, false, true);
-
-            if (!$valid) {
-                $value = '';
-                $errors[$this->inputname] = get_string('profileinvaliddata', 'admin');
-            }
-        }
-
-        // Check for uniqueness of data if required.
-        if ($this->is_unique() && (($value !== '') || $this->is_required())) {
-            $data = $DB->get_records_sql(
-                '
-                    SELECT id, userid
-                      FROM {user_info_data}
-                     WHERE fieldid = ?
-                       AND ' . $DB->sql_compare_text('data', 255) . ' = ' . $DB->sql_compare_text('?', 255),
-                [$this->field->id, $value]
-            );
-
-            if (!empty($data)) {
-                $existing = false;
-
-                foreach ($data as $v) {
-                    if ($v->userid == $usernew->id) {
-                        $existing = true;
-                        break;
-                    }
-                }
-
-                if (!$existing) {
-                    $errstr = get_string('valuealreadyused');
-
-                    if (isset($errors[$this->inputname])) {
-                        $errors[$this->inputname] .= '<br>' . $errstr;
-                    } else {
-                        $errors[$this->inputname] = $errstr;
-                    }
-                }
-            }
-        }
-
-        return $errors;
+        return $DB->record_exists_select('user_info_data', "fieldid = :fieldid AND userid <> :userid AND $compare $insql", $params);
     }
 
     /**

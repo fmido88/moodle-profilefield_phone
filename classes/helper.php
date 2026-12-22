@@ -16,12 +16,11 @@
 
 namespace profilefield_phone;
 
-use core\di;
-use core\exception\moodle_exception;
 use core_text;
 use libphonenumber\NumberParseException;
 use libphonenumber\PhoneNumber;
 use libphonenumber\PhoneNumberUtil;
+use profilefield_phone\local\numbering;
 use stdClass;
 
 /**
@@ -34,11 +33,15 @@ use stdClass;
 class helper {
     /**
      * Return an instance of phone number util.
-     * @return PhoneNumberUtil|null
+     * @return PhoneNumberUtil|null null before Moodle 4.5
      */
     public static function get_helper(): ?PhoneNumberUtil {
+        if (!class_exists(PhoneNumberUtil::class)) {
+            return null;
+        }
+
         try {
-            return di::get(PhoneNumberUtil::class);
+            return PhoneNumberUtil::getInstance();
         } catch (\Throwable $e) {
             return null;
         }
@@ -78,8 +81,8 @@ class helper {
         }
 
         $phones = [
-            'phone1' => phone::normalize_number($user->phone1),
-            'phone2' => phone::normalize_number($user->phone2),
+            'phone1' => (string)$user->phone1,
+            'phone2' => (string)$user->phone2,
         ];
 
         $profilefields = \profile_get_user_fields_with_data($user->id);
@@ -90,105 +93,142 @@ class helper {
             }
         }
 
-        return array_filter($phones, fn ($value): bool => !empty(phone::validate_whole_number($value)));
+        $phones = array_filter($phones, fn ($value): bool => !empty(phone::validate_whole_number($value)));
+
+        // The two standard fields accept any text, so return only the digits.
+        foreach (array_intersect(['phone1', 'phone2'], array_keys($phones)) as $key) {
+            $phones[$key] = (string)phone::normalize_number($phones[$key]);
+        }
+
+        return $phones;
     }
 
     /**
      * Get user by the submitted phone number.
-     * @param string $phone
-     * @param string $code
-     * @param int $strictness
      *
-     * @return stdClass|stdClass[]|null
+     * The number could be the national number (with or without trunk prefix) or the international one, and it
+     * must match the whole stored number.
+     *
+     * @param string $phone
+     * @param string $code       Country code if the number is a national one, either alphabetic or numeric.
+     * @param int    $strictness IGNORE_MISSING: the first one with debugging message if there are many,
+     *                           IGNORE_MULTIPLE: the first one,
+     *                           MUST_EXIST: throws exception if there is not exactly one.
+     *
+     * @return stdClass|null the user record along with phone property, the phone in the internal format.
      */
     public static function get_user_by_phone(string $phone, string $code = '', int $strictness = IGNORE_MISSING) {
         global $DB;
-        $phone = phone::normalize_number($phone);
-        $phone = ltrim($phone, " \n\r\t\v\x00+0"); // Strip zeros and leading + if existed.
-
-        $params = [
-            'phone1'     => "%{$phone}",
-            'phone2'     => "%{$phone}",
-            'phone3'     => "%{$phone}",
-            'phonetype'  => 'phone',
-        ];
-        $datawhere = $DB->sql_like($DB->sql_compare_text('ui.data'), ':phone1', false, false);
-        $phone1where = $DB->sql_like($DB->sql_compare_text('u.phone1'), ':phone2', false, false);
-        $phone2where = $DB->sql_like($DB->sql_compare_text('u.phone2'), ':phone3', false, false);
-
-        $uid = $DB->sql_concat('u.id', "'-'", 'u.phone1', "'-'", 'u.phone2');
-        $sql = "SELECT $uid as unid, u.*, ui.data as phone3
-                FROM {user} u
-        LEFT JOIN {user_info_data} ui ON ui.userid = u.id
-        LEFT JOIN {user_info_field} uf ON ui.fieldid = uf.id
-            WHERE $phone1where
-                OR $phone2where
-                OR (
-                    uf.datatype = :phonetype
-                    AND
-                        $datawhere
-                    -- AND uf.forceunique = 1
-                )";
-
-        $records = $DB->get_records_sql($sql, $params);
 
         $users = [];
+        $wanted = self::get_searchable_numbers($phone, $code);
 
-        foreach ($records as $record) {
-            $valid = false;
-            $resultphone = '';
-
-            for ($i = 1; $i <= 3; $i++) {
-                $para = $record->{"phone{$i}"};
-
-                if (empty($para) || strpos($para, $phone) === false) {
-                    continue;
-                }
-                $data = self::get_data_from_string($para, $code ?: null);
-
-                if (phone::validate_number($data['alpha2'], $data['number'])) {
-                    $valid = true;
-                    $resultphone = self::build_internal_format(...$data);
-                    break;
-                }
-
-                if (empty($code) && ($parseddata = phone::validate_whole_number($para))) {
-                    $valid = true;
-                    $data = [
-                        'alpha2' => $parseddata['alpha2'],
-                        'code'   => $parseddata['country_code'],
-                        'number' => $parseddata['number'],
-                    ];
-                    $resultphone = self::build_internal_format(...$data);
-                    break;
-                }
+        if ($wanted) {
+            // Narrow the search by the last digits, then compare the whole numbers.
+            $tail = '%' . substr(reset($wanted), -7);
+            $userfields = 'u.deleted = 0 AND (' . $DB->sql_like('u.phone1', ':phone1') . ' OR ' .
+                $DB->sql_like('u.phone2', ':phone2') . ')';
+            $stored = [];
+            $records = $DB->get_records_sql(
+                "SELECT u.id, u.phone1, u.phone2 FROM {user} u WHERE $userfields ORDER BY u.id",
+                ['phone1' => $tail, 'phone2' => $tail]
+            );
+            foreach ($records as $record) {
+                $stored[$record->id] = [$record->phone1, $record->phone2];
             }
 
-            if ($valid && !empty($resultphone)) {
-                unset($record->unid, $record->phone3);
-                $record->phone = $resultphone;
-
-                if ($strictness === IGNORE_MULTIPLE) {
-                    return $record;
-                }
-
-                $users[$record->id] = $record;
+            $like = $DB->sql_like($DB->sql_compare_text('ui.data', 255), ':phone');
+            $records = $DB->get_records_sql(
+                "SELECT ui.id, ui.userid, ui.data
+                   FROM {user_info_data} ui
+                   JOIN {user_info_field} uf ON uf.id = ui.fieldid
+                   JOIN {user} u ON u.id = ui.userid
+                  WHERE uf.datatype = :datatype AND u.deleted = 0 AND $like
+               ORDER BY ui.id",
+                ['datatype' => 'phone', 'phone' => $tail]
+            );
+            foreach ($records as $record) {
+                $stored[$record->userid] ??= [];
+                array_unshift($stored[$record->userid], $record->data);
             }
+
+            foreach ($stored as $userid => $numbers) {
+                foreach ($numbers as $number) {
+                    $data = self::get_data_from_string((string)$number);
+                    if (array_intersect(self::get_matching_forms($data), $wanted)) {
+                        $users[$userid] = self::build_internal_format(...$data);
+                        break;
+                    }
+                }
+            }
+            ksort($users);
         }
 
-        return match ($strictness) {
-            MUST_EXIST      => \count($users) !== 1 ? throw new moodle_exception("Cannot found the user for phone '$phone'") : reset($users),
-            IGNORE_MULTIPLE => \count($users) !== 0 ? reset($users) : null,
-            IGNORE_MISSING  => match(\count($users)) {
-                0       => null,
-                1       => reset($users),
-                default => (function () use ($users, $phone) {
-                    debugging("multiple records found for same phone '$phone'");
+        if ($strictness === MUST_EXIST && \count($users) !== 1) {
+            throw $users ? new \dml_multiple_records_exception('user') : new \dml_missing_record_exception('user');
+        }
 
-                    return reset($users);
-                })(),
-            }
-        };
+        if (!$users) {
+            return null;
+        }
+
+        if ($strictness === IGNORE_MISSING && \count($users) > 1) {
+            debugging('multiple users found for the same phone number');
+        }
+
+        $user = $DB->get_record('user', ['id' => array_key_first($users)], '*', MUST_EXIST);
+        $user->phone = $users[$user->id];
+
+        return $user;
+    }
+
+    /**
+     * The forms of a number which may match a stored one.
+     *
+     * @param  string   $phone
+     * @param  string   $code
+     * @return string[] digits, prefixed by + for the numbers with calling code.
+     */
+    protected static function get_searchable_numbers(string $phone, string $code): array {
+        $clean = numbering::clean($phone);
+        if ($clean === null || \strlen($clean) < 5) {
+            return [];
+        }
+
+        if ($code !== '') {
+            $data = phone::validate_number($code, $phone, false, true);
+        } else {
+            $data = phone::validate_whole_number($phone, false);
+        }
+
+        $forms = [];
+        if ($data) {
+            $forms[] = "+{$data['country_code']}{$data['number']}";
+        }
+
+        if ($code === '' && $clean[0] !== '+') {
+            // Could be the national number of any country, or the whole number without the plus sign.
+            $forms[] = $clean;
+            $forms[] = ltrim($clean, '0');
+            $forms[] = '+' . $clean;
+        }
+
+        return array_values(array_filter(array_unique($forms)));
+    }
+
+    /**
+     * The forms of a stored number to be compared with the searched one.
+     *
+     * @param  array    $data from get_data_from_string
+     * @return string[]
+     */
+    protected static function get_matching_forms(array $data): array {
+        $number = phone::normalize_digits((string)$data['number']);
+        if ($number === '') {
+            return [];
+        }
+
+        return empty($data['code']) ? [$number] : [$number, "+{$data['code']}{$number}"];
     }
 
     /**
@@ -236,20 +276,7 @@ class helper {
      * @return array|null Parsed data with alpha2, country_code, number keys, or null on failure.
      */
     public static function parse_international_number(string $input, bool $ismobile = false): ?array {
-        // Remove all non-digit characters (spaces, dashes, dots, parentheses).
-        $normalized = phone::normalize_number($input);
-
-        if (empty($normalized) || core_text::strlen($normalized) < 4) {
-            return null;
-        }
-
-        $result = phone::validate_whole_number($normalized, $ismobile);
-
-        if ($result !== false && !empty($result['alpha2']) && !empty($result['country_code'])) {
-            return $result;
-        }
-
-        return null;
+        return phone::validate_whole_number($input, $ismobile) ?: null;
     }
 
     /**
@@ -266,45 +293,49 @@ class helper {
 
     /**
      * Explode the stored data as codes and numbers.
+     *
+     * Accepts the internal format (EG)-20-1001234567, EG-1001234567 or any whole number.
+     *
      * @param  string  $string
      * @param  ?string $defcountry The default country code.
-     * @return array
+     * @return array   of number, alpha2 and code, the number is the given string if it is not understood.
      */
     public static function get_data_from_string(string $string, ?string $defcountry = null) {
-        $numbers = explode('-', $string);
+        $string = trim($string);
 
-        $data = [
-            'number' => '',
-            'alpha2' => '',
-            'code'   => '',
-        ];
+        if (preg_match('/^\(?([a-z]{2,3})\)?-(?:(\d{1,3})-)?(.+)$/isD', $string, $matches)) {
+            $alpha2 = strtoupper($matches[1]);
+            $alpha2 = \strlen($alpha2) === 3 ? (phone::swap_alpha($alpha2) ?? $alpha2) : $alpha2;
+            $data = [
+                'number' => $matches[3],
+                'alpha2' => $alpha2,
+                'code'   => $matches[2] !== '' ? $matches[2] : (phone::get_phone_code_from_country($alpha2) ?? ''),
+            ];
+        } else {
+            if ($defcountry !== null && is_number($defcountry)) {
+                $defcountry = phone::get_country_alpha_from_code($defcountry);
+            }
+            $defcountry = $defcountry ?: phone::get_default_country();
 
-        if ($defcountry !== null && is_number($defcountry)) {
-            $guessed = phone::get_country_alpha_from_code($defcountry);
-            $defcountry = $guessed && (core_text::strlen($guessed) === 2) ? $guessed : null;
+            if ($phone = numbering::resolve_whole($string, numbering::POSSIBLE, $defcountry)) {
+                return [
+                    'number' => $phone['number'],
+                    'alpha2' => $phone['alpha2'],
+                    'code'   => $phone['country_code'],
+                ];
+            }
+
+            $data = [
+                'number' => $string,
+                'alpha2' => $defcountry ?? '',
+                'code'   => empty($defcountry) ? '' : (phone::get_phone_code_from_country($defcountry) ?? ''),
+            ];
         }
 
-        switch (\count($numbers)) {
-            case 1:
-                $data['number'] = $numbers[0];
-                $data['alpha2'] = $defcountry ?? phone::get_default_country() ?? '';
-
-                if (!empty($data['alpha2'])) {
-                    $data['code'] = phone::get_phone_code_from_country($data['alpha2']);
-                }
-                break;
-
-            case 2:
-                $data['number'] = $numbers[1];
-                $data['alpha2'] = $numbers[0];
-                $data['code'] = phone::get_phone_code_from_country($numbers[0]);
-                break;
-
-            default:
-                $data['alpha2'] = str_replace(['(', ')'], '', array_shift($numbers));
-                $data['code'] = array_shift($numbers);
-                $data['number'] = implode('', $numbers);
-                break;
+        // Old records may have the trunk prefix or separators.
+        if (!ctype_digit($data['number']) || $data['number'][0] === '0') {
+            $phone = numbering::resolve_national($data['number'], $data['alpha2'], numbering::POSSIBLE);
+            $data['number'] = $phone['number'] ?? $data['number'];
         }
 
         return $data;

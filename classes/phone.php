@@ -17,10 +17,9 @@
 namespace profilefield_phone;
 
 use core_text;
-use libphonenumber\PhoneNumberFormat;
-use libphonenumber\PhoneNumberType;
-use libphonenumber\PhoneNumberUtil;
 use MoodleQuickForm;
+use profilefield_phone\local\metadata;
+use profilefield_phone\local\numbering;
 use stdClass;
 
 /**
@@ -59,6 +58,7 @@ class phone {
      * @param  null|string|int  $defaultcountry The default country.
      * @param  bool             $fullstring     If to display the country names in full string names.
      * @param  bool             $forcecountry   Force specific country and the user cannot change it.
+     * @param  bool             $showflags      Show the flag of the selected country.
      * @return void
      */
     public static function add_phone_to_form(
@@ -69,6 +69,7 @@ class phone {
         string|int|null $defaultcountry = null,
         bool $fullstring = true,
         bool $forcecountry = false,
+        bool $showflags = false,
     ): void {
         global $PAGE;
 
@@ -98,7 +99,8 @@ class phone {
 
         $classes = 'profilefield_phone phone-input-group';
         $mform->addGroup($group, $element, $visiblename, null, true, ['class' => $classes]);
-        $mform->setType($element . '[number]', PARAM_INT);
+        // Not PARAM_INT, it cuts the number at the first space and removes meaningful leading zeros.
+        $mform->setType($element . '[number]', PARAM_TEXT);
 
         if ($required) {
             $strrequired = get_string('required');
@@ -117,13 +119,13 @@ class phone {
         }
 
         if ($defaultcountry) {
-            if (\strlen($defaultcountry) === 3) {
+            if (\strlen((string)$defaultcountry) === 3) {
                 $defaultcountry = self::swap_alpha($defaultcountry);
             } else if (0 !== ($code = self::normalize_number($defaultcountry))) {
                 $defaultcountry = self::get_country_alpha_from_code($code);
             }
 
-            if (\strlen($defaultcountry) === 2) {
+            if (\strlen((string)$defaultcountry) === 2) {
                 if ($forcecountry) {
                     $mform->setDefault($element, ['code' => $defaultcountry]);
                     $autocomplete->freeze();
@@ -164,7 +166,7 @@ class phone {
                 $final = [];
 
                 if (false !== $data) {
-                    $final['code'] = $data['country_code'];
+                    $final['code'] = $data['alpha2'];
                     $final['number'] = $data['number'];
                 } else {
                     $final['number'] = $phone;
@@ -224,8 +226,9 @@ class phone {
             }
 
             if (\is_array($value) && isset($value['code'], $value['number'])) {
-                $code = self::get_phone_code_from_country($value['code']);
-                $number = self::normalize_number($value['number']);
+                $phone = self::validate_number($value['code'], $value['number'], false, true, true);
+                $code = $phone['country_code'] ?? self::get_phone_code_from_country($value['code']);
+                $number = $phone['number'] ?? self::normalize_number($value['number']);
 
                 if (\is_object($data)) {
                     $data->$key = (int)($code . $number);
@@ -291,57 +294,28 @@ class phone {
     /**
      * Get the country alphabetic code from phone number code.
      *
-     * Multiple alpha2 regions can share the same country calling code (e.g. +44 covers GB, GG, IM
-     * and JE). Rather than picking an arbitrary match based on this plugin's data-table order, the
-     * canonical region for the calling code is resolved via the installed libphonenumber library
-     * (the same "main region" metadata libphonenumber itself uses), and only returned if that
-     * canonical region is present in this plugin's supported country data. A calling code whose
-     * canonical region is not supported by the plugin - or that libphonenumber does not recognise
-     * at all - resolves to null rather than an arbitrary or incorrect region.
+     * Multiple regions can share the same calling code (e.g. +44 covers GB, GG, IM and JE), the main region
+     * of the calling code is the one returned.
      *
      * @param  int|string  $code
-     * @param  string      $return
+     * @param  string      $return alpha2 or alpha3
      * @return string|null
      */
     public static function get_country_alpha_from_code(int|string $code, string $return = 'alpha2'): ?string {
-        $code = self::normalize_number($code);
+        $regions = metadata::get_regions_by_calling_code(self::normalize_number((string)$code));
+        $main = reset($regions);
 
-        if ($code <= 0) {
-            return null;
-        }
-
-        $h = helper::get_helper();
-        if ($h === null) {
-            return null;
-        }
-
-        $canonical = $h->getRegionCodeForCountryCode($code);
-        if ($canonical === PhoneNumberUtil::UNKNOWN_REGION || $canonical === PhoneNumberUtil::REGION_CODE_FOR_NON_GEO_ENTITY) {
-            return null;
-        }
-
-        return self::data()[$canonical][$return] ?? null;
+        return $main ? ($main[$return] ?? null) : null;
     }
 
     /**
      * Return alpha2 code from alpha3 code and vice versa.
-     * @param  string $country
-     * @return string
+     * @param  string      $country
+     * @return string|null null for unknown country.
      */
-    public static function swap_alpha(string $country): string {
+    public static function swap_alpha(string $country): ?string {
         $country = strtoupper($country);
-
-        if (\strlen($country) === 2) {
-            if (isset(self::data()[$country])) {
-                return self::data()[$country]['alpha3'];
-            }
-
-            $key = 'alpha2';
-            $return = 'alpha3';
-        } else {
-            $key = 'alpha3';
-            $return = 'alpha2';
-        }
+        [$key, $return] = \strlen($country) === 2 ? ['alpha2', 'alpha3'] : ['alpha3', 'alpha2'];
 
         foreach (self::data() as $data) {
             if ($data[$key] === $country) {
@@ -354,11 +328,16 @@ class phone {
 
     /**
      * Validate a phone number and return the detailed data of the phone.
-     * @param  string     $code
+     *
+     * The returned data are the country data along with number (the national number without trunk prefix) and
+     * formatted. The country is the one owning the number, which may differ from the given one if both share
+     * the same calling code.
+     *
+     * @param  string     $code       country code either alphabetic or numeric calling code
      * @param  string     $number
-     * @param  bool       $ismobile   if the number is a mobile
+     * @param  bool       $ismobile   if the number must be a mobile, otherwise only its length is checked
      * @param  bool       $returndata returning the phone data after verified
-     * @param  bool       $usecountry using the alphabetic code not phone code
+     * @param  bool       $usecountry not used any more, the type of the code is recognised
      * @param  array      $reasons    array of reasons of invalidation
      * @return array|bool
      */
@@ -370,134 +349,68 @@ class phone {
         bool $usecountry = false,
         array &$reasons = []
     ): array|bool {
-        $number = self::normalize_number($number);
+        $code = trim($code);
+        $level = $ismobile ? numbering::MOBILE : numbering::POSSIBLE;
 
-        $code = trim($code ?? '');
-
-        if (!$usecountry || is_number($code) || strpos($code, '+') === 0) {
-            $code = self::normalize_number($code);
-            $codekey = 'country_code';
-        } else if (\strlen($code) === 2) {
-            $codekey = 'alpha2';
-        } else if (\strlen($code) === 3) {
-            $codekey = 'alpha3';
-        }
-
-        $code = strtoupper((string)$code);
-
-        if (empty($code) || empty($codekey)) {
-            $data = self::validate_whole_number("{$code}{$number}", $ismobile);
-
-            if (false === $data) {
+        if (preg_match('/^[a-z]{2,3}$/iD', $code)) {
+            $alpha2 = \strlen($code) === 3 ? self::swap_alpha($code) : strtoupper($code);
+        } else if ($callingcode = self::normalize_number($code)) {
+            $alpha2 = self::get_country_alpha_from_code($callingcode);
+        } else {
+            $data = self::validate_whole_number($number, $ismobile);
+            if ($data === false) {
                 $reasons[] = self::REASON_NO_MATCH;
-
-                return false;
             }
 
-            if ($returndata) {
-                return $data;
-            }
-
-            return true;
+            return $returndata ? $data : $data !== false;
         }
 
-        if ($codekey === 'alpha2') {
-            $validation = self::validate_number_by_util($number, $code, $ismobile);
-
-            if ($validation !== null) {
-                return !empty($validation) ? ($returndata ? $validation : true) : false;
-            }
-        }
-
-        if ($codekey === 'alpha2' && isset(self::data()[$code])) {
-            $data = self::data()[$code];
-
-            if (self::compare_with_single_country_data($code, $codekey, $number, $data, $ismobile, $reasons)) {
-                if ($returndata) {
-                    $data['number'] = $number;
-
-                    return $data;
-                }
-
-                return true;
-            }
-
+        $region = $alpha2 === null ? null : metadata::get_region($alpha2);
+        if ($region === null) {
+            $reasons[] = self::REASON_NO_MATCH;
             return false;
         }
 
-        foreach (self::data() as $data) {
-            if (self::compare_with_single_country_data($code, $codekey, $number, $data, $ismobile, $reasons)) {
-                if ($returndata) {
-                    $data['number'] = $number;
-
-                    return $data;
-                }
-
-                return true;
-            }
+        $data = numbering::resolve_national($number, $alpha2, $level);
+        if ($data === null) {
+            // A possible number of another type has the right length, but it does not start as a mobile.
+            $possible = $ismobile && numbering::resolve_national($number, $alpha2, numbering::POSSIBLE);
+            $reasons[] = $possible ? self::REASON_MOBILE_START : self::REASON_NUMBER_LENGTH;
+            return false;
         }
 
-        if (empty($reasons)) {
-            $reasons[] = self::REASON_NO_MATCH;
-        }
-
-        return false;
+        return $returndata ? self::add_country_data($data) : true;
     }
 
     /**
-     * Compare a number with its country code with single
-     * country data.
-     * @param  string|int $code
-     * @param  string     $codetype    country_code, alpha2 or alpha3
-     * @param  int|string $number      the phone number without the country code
-     * @param  array      $counrtydata the country data array
-     * @param  bool       $ismobile
-     * @param  array      $reasons     return array with reasons of invalidation.
-     * @return bool
+     * Add the names and codes of the country to a resolved number.
+     * @param  array $data
+     * @return array
      */
-    protected static function compare_with_single_country_data(
-        string|int $code,
-        string $codetype,
-        int|string $number,
-        array $counrtydata,
-        bool $ismobile = true,
-        array &$reasons = []
-    ): bool {
-        $valid = false;
-
-        if ($code === $counrtydata[$codetype]) {
-            $valid = true;
-
-            if (!\in_array(\strlen($number), $counrtydata['phone_number_lengths'], true)) {
-                $valid = false;
-                $reasons[] = self::REASON_NUMBER_LENGTH;
-            }
-
-            if ($ismobile) {
-                $originalvalid = (bool)$valid;
-                $valid = false;
-
-                foreach ($counrtydata['mobile_begin_with'] as $prefix) {
-                    if (substr($number, 0, \strlen($prefix)) === $prefix) {
-                        $valid = true;
-                        break;
-                    }
-                }
-                !$valid ? ($reasons[] = self::REASON_MOBILE_START) : null;
-                $valid = $valid && $originalvalid;
-            }
-        }
-
-        return $valid;
+    protected static function add_country_data(array $data): array {
+        return $data + (self::get_country_rules($data['alpha2']) ?? []);
     }
+
 
     /**
      * Normalize a phone number by removing any thing other than numbers.
+     *
+     * Leading zeros are lost, which are part of the number in some countries.
+     *
      * @param  string $phone
      * @return int
      */
     public static function normalize_number(string $phone): int {
-        return (int)preg_replace('/[^0-9]/', '', $phone);
+        return (int)preg_replace('/[^0-9]/', '', numbering::western_digits($phone));
+    }
+
+    /**
+     * Remove any thing other than numbers and keep the leading zeros.
+     * @param  string $phone
+     * @return string
+     */
+    public static function normalize_digits(string $phone): string {
+        return preg_replace('/[^0-9]/', '', numbering::western_digits($phone));
     }
 
     /**
@@ -512,72 +425,49 @@ class phone {
         ?string $defaultcountry,
         bool $ismobile = true
     ): array|false|null {
-        $h = helper::get_helper();
+        $number = numbering::clean($number);
+        if ($number === null) {
+            return null;
+        }
 
-        if (empty($defaultcountry) && strpos($number, '+') !== 0 && strpos($number, '00') !== 0) {
+        if (empty($defaultcountry) && $number[0] !== '+') {
             $defaultcountry = self::get_default_country();
         }
 
-        // Replace 00 by +.
-        if (strpos($number, '00') === 0) {
-            $number = '+' . core_text::substr($number, 2);
-        }
-
-        $phone = helper::parse($number, $defaultcountry);
-
-        if ($phone) {
-            $type = $ismobile ? PhoneNumberType::MOBILE : PhoneNumberType::FIXED_LINE_OR_MOBILE;
-            $valid = $h->isPossibleNumberForType($phone, $type);
-
-            if (!$valid) {
-                return false;
-            }
-            $data = [
-                'number'       => $phone->getNationalNumber(),
-                'country_code' => $phone->getCountryCode(),
-                'alpha2'       => $h->getRegionCodeForNumber($phone),
-                'formatted'    => $h->format($phone, PhoneNumberFormat::INTERNATIONAL),
-            ];
-
-            return $data;
-        }
-
-        return null;
+        $level = $ismobile ? numbering::MOBILE : numbering::POSSIBLE;
+        return numbering::resolve_by_library($number, $defaultcountry ?: null, $level);
     }
 
     /**
      * Validate a phone number starting with the country code.
+     *
+     * A number without + or 00 is accepted also if it is a local number in the default country.
+     *
      * @param  string      $phone
      * @param  bool        $ismobile
      * @return array|false
      */
     public static function validate_whole_number(string $phone, bool $ismobile = true): array|false {
-        $validation = self::validate_number_by_util($phone, null, $ismobile);
+        $level = $ismobile ? numbering::MOBILE : numbering::POSSIBLE;
+        $data = numbering::resolve_whole($phone, $level, self::get_default_country());
 
-        if (null !== $validation) {
-            return $validation;
+        return $data === null ? false : self::add_country_data($data);
+    }
+
+    /**
+     * Get an example of the national numbers in a country, without the trunk prefix.
+     * @param  string $country  alphabetic code
+     * @param  bool   $ismobile
+     * @return string empty if there is no example.
+     */
+    public static function get_example_number(string $country, bool $ismobile = true): string {
+        $country = \strlen($country) === 3 ? (string)self::swap_alpha($country) : $country;
+        $region = metadata::get_region($country);
+        if ($region === null) {
+            return '';
         }
 
-        $phone = self::normalize_number($phone);
-
-        if (empty($phone) || \strlen($phone) < 4) {
-            return false;
-        }
-
-        // Possible codes.
-        $codes = [
-            core_text::substr($phone, 0, 1),
-            core_text::substr($phone, 0, 2),
-            core_text::substr($phone, 0, 3),
-        ];
-
-        foreach ($codes as $code) {
-            if ($data = self::validate_number($code, core_text::substr($phone, \strlen($code)), $ismobile, true)) {
-                return $data;
-            }
-        }
-
-        return false;
+        return $ismobile ? $region['example_mobile'] : ($region['example_mobile'] ?: $region['example_fixed']);
     }
 
     /**
@@ -614,7 +504,7 @@ class phone {
      * @return array|null
      */
     public static function get_country_rules(string|int $code): ?array {
-        $counrtycode = self::normalize_number($code);
+        $counrtycode = self::normalize_number((string)$code);
 
         if (!empty($counrtycode)) {
             $code = $counrtycode;
@@ -625,6 +515,12 @@ class phone {
             $key = 'alpha3';
         } else {
             return null;
+        }
+
+        if ($key === 'country_code') {
+            // The main region if the calling code is shared.
+            $code = self::get_country_alpha_from_code($code);
+            $key = 'alpha2';
         }
 
         $code = core_text::strtoupper((string)$code);
@@ -654,6 +550,6 @@ class phone {
      * }>
      */
     protected static function data(): array {
-        return data::PHONE_DATA;
+        return metadata::get_regions();
     }
 }

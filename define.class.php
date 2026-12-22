@@ -44,6 +44,11 @@ class profile_define_phone extends profile_define_base {
         $mform->addElement('select', 'param4', get_string('associatefield', 'profilefield_phone'), $phones);
 
         $mform->addElement('checkbox', 'param3', get_string('ismobile', 'profilefield_phone'));
+        $mform->addHelpButton('param3', 'ismobile', 'profilefield_phone');
+
+        $mform->addElement('checkbox', 'param1', get_string('showflags', 'profilefield_phone'));
+        $mform->addHelpButton('param1', 'showflags', 'profilefield_phone');
+
         $mform->addElement('checkbox', 'param5', get_string('showuseridentity', 'admin'));
     }
 
@@ -64,11 +69,11 @@ class profile_define_phone extends profile_define_base {
                     FROM {user_info_field}
                     WHERE $search = :param4
                       AND datatype = :datatype
-                      AND shortname != :shortname";
+                      AND id <> :id";
             $params = [
                 'param4'    => $data['param4'],
                 'datatype'  => 'phone',
-                'shortname' => $data['shortname'],
+                'id'        => $data['id'] ?? 0,
             ];
             if ($record = $DB->get_record_sql($sql, $params)) {
                 $errors['param4'] = get_string('fieldalreadyassociated', 'profilefield_phone', $record->shortname);
@@ -92,29 +97,34 @@ class profile_define_phone extends profile_define_base {
      * @return array|stdClass processed data object
      */
     public function define_save_preprocess($data) {
-        global $CFG;
+        global $CFG, $DB;
 
         $data = (object)$data;
 
+        $data->param1 ??= 0;
         $data->param3 ??= 0;
         $data->param5 ??= 0;
 
         $field = 'profile_field_' . $data->shortname;
-        $identities = [];
-        $identities = $CFG->showuseridentity ?? '';
-        $identities = explode(',', $identities);
-
-        if (!empty($data->param5)) {
-            $identities[] = $field;
-        } else {
-            foreach ($identities as $k => $f) {
-                if ($f == $field) {
-                    unset($identities[$k]);
-                }
-            }
+        $old = [$field];
+        if (!empty($data->id) && ($shortname = $DB->get_field('user_info_field', 'shortname', ['id' => $data->id]))) {
+            // The short name may be changed.
+            $old[] = 'profile_field_' . $shortname;
         }
 
-        set_config('showuseridentity', implode(',', $identities));
+        $current = $CFG->showuseridentity ?? '';
+        $identities = array_filter(explode(',', $current), fn(string $name): bool => $name !== '');
+        if (empty($data->param5)) {
+            $identities = array_diff($identities, $old);
+        } else if (!in_array($field, $identities, true)) {
+            $identities = array_diff($identities, $old);
+            $identities[] = $field;
+        }
+
+        $identities = implode(',', array_unique($identities));
+        if ($identities !== $current) {
+            set_config('showuseridentity', $identities);
+        }
 
         return $data;
     }
