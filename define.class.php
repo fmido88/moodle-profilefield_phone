@@ -101,6 +101,8 @@ class profile_define_phone extends profile_define_base {
 
         $data = (object)$data;
 
+        // There is no default value in this form, but core expects it.
+        $data->defaultdata ??= '';
         $data->param1 ??= 0;
         $data->param3 ??= 0;
         $data->param5 ??= 0;

@@ -29,7 +29,7 @@ Feature: Phone profile field
     And I open my profile in edit mode
     And I expand all fieldsets
     When I click on "[data-action='toggle-countries']" "css_element"
-    And I set the field "Search by country name or code" to "germ"
+    And I type "germ"
     Then "[role='option'][data-value='DE']" "css_element" should be visible
     And "[role='option'][data-value='EG']" "css_element" should not be visible
     When I click on "[role='option'][data-value='DE']" "css_element"
@@ -45,7 +45,7 @@ Feature: Phone profile field
     And I open my profile in edit mode
     And I expand all fieldsets
     When I click on "[data-action='toggle-countries']" "css_element"
-    And I set the field "Search by country name or code" to "+44"
+    And I type "+44"
     And I press the enter key
     Then I should see "+44" in the "[data-region='selected-code']" "css_element"
     And "[data-region='countries-dropdown']" "css_element" should not be visible

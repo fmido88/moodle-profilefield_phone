@@ -23,6 +23,7 @@
  */
 
 use profilefield_phone\helper;
+use profilefield_phone\local\numbering;
 use profilefield_phone\phone;
 
 /**
@@ -240,7 +241,8 @@ class profile_field_phone extends profile_field_base {
 
         if (is_string($data) && !preg_match('/^\(?[a-z]/i', $data)) {
             // The country is not given explicitly, so it is the one owning the number.
-            $valid = phone::validate_whole_number($data, $ismobile);
+            $level = $ismobile ? numbering::MOBILE : numbering::POSSIBLE;
+            $valid = numbering::resolve_whole($data, $level, phone::get_default_country((int)$this->userid));
             $alpha2 = $valid['alpha2'] ?? '';
         } else {
             $valid = $alpha2 === '' ? false : phone::validate_number($alpha2, $number, $ismobile, true, true);

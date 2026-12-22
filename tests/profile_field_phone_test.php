@@ -18,6 +18,7 @@ namespace profilefield_phone;
 
 use advanced_testcase;
 use MoodleQuickForm;
+use profilefield_phone\local\metadata;
 use profile_field_phone;
 use stdClass;
 
@@ -39,6 +40,22 @@ final class profile_field_phone_test extends advanced_testcase {
         require_once("{$CFG->dirroot}/user/profile/field/phone/field.class.php");
         require_once("{$CFG->libdir}/formslib.php");
         parent::setUpBeforeClass();
+    }
+
+    /**
+     * Forget any loaded numbering rules.
+     */
+    public function setUp(): void {
+        parent::setUp();
+        metadata::reset();
+    }
+
+    /**
+     * Forget any loaded numbering rules.
+     */
+    public function tearDown(): void {
+        metadata::reset();
+        parent::tearDown();
     }
 
     /**
@@ -77,17 +94,17 @@ final class profile_field_phone_test extends advanced_testcase {
     }
 
     /**
-     * A libphonenumber-valid region missing from the plugin country table must not cause a TypeError.
+     * An unknown region must fail validation without causing a TypeError.
      */
     public function test_unresolvable_country_code_fails_safely(): void {
         $this->resetAfterTest();
         $field = $this->create_field(['param3' => 1]);
 
-        $this->assertTrue(phone::validate_number('GG', '7781123456', true, false, true));
-        $this->assertNull(phone::get_phone_code_from_country('GG'));
+        $this->assertFalse(phone::validate_number('ZZ', '7781123456', true, false, true));
+        $this->assertNull(phone::get_phone_code_from_country('ZZ'));
 
         $data = [
-            'code' => 'GG',
+            'code' => 'ZZ',
             'number' => '7781123456',
         ];
 
@@ -165,6 +182,8 @@ final class profile_field_phone_test extends advanced_testcase {
 
     /**
      * Helper to update user object in a way compatible with Moodle < 5.3 and 5.3+.
+     *
+     * @param stdClass $user
      */
     private function update_user_record(stdClass $user): void {
         if (class_exists('\core\user') && method_exists('\core\user', 'update_user')) {
@@ -188,7 +207,7 @@ final class profile_field_phone_test extends advanced_testcase {
         $this->update_user_record($user);
 
         $user->{$field->inputname} = [
-            'code' => 'GG',
+            'code' => 'ZZ',
             'number' => '7781123456',
         ];
         profile_save_data($user);
@@ -212,17 +231,14 @@ final class profile_field_phone_test extends advanced_testcase {
         ];
         $errors = $field->edit_validate_field($usernew);
         $this->assertArrayHasKey($field->inputname, $errors);
-        $this->assertSame(get_string('profileinvaliddata', 'admin'), $errors[$field->inputname]);
+        $this->assertSame(get_string('required'), $errors[$field->inputname]);
     }
 
     /**
      * Mobile-only validation (param3) still applies for a country present in the plugin table.
      *
-     * AU is used because it exists in the plugin's country table and libphonenumber. A genuine
-     * AU mobile national number (9 digits, e.g. 412345678) is valid for the MOBILE type. The same
-     * digits with the last digit dropped (41234567, 8 digits) are verified, via the actual
-     * libphonenumber util in this codebase, to be impossible for MOBILE while still possible for
-     * FIXED_LINE_OR_MOBILE - so it is only rejected because the field is mobile-only.
+     * A genuine AU mobile national number has 9 digits, the same digits with the last one dropped are not
+     * a mobile number.
      */
     public function test_mobile_only_semantics(): void {
         $this->resetAfterTest();
@@ -438,11 +454,9 @@ final class profile_field_phone_test extends advanced_testcase {
      * Shared calling codes must resolve to libphonenumber's own canonical "main region" for that
      * code, not to whichever region happens to appear first in classes/data.php's declared order.
      *
-     * +358 and +262 are the critical cases: this plugin's data-table order would otherwise resolve
-     * +358 to AX (Aland Islands) instead of FI (Finland), and +262 to YT (Mayotte) instead of RE
-     * (Reunion) - both confirmed by simulating a naive first-match lookup against the real declared
-     * table order during this issue's investigation. +44 and +61 are included as additional
-     * straightforward shared-code coverage (GB/GG/IM/JE and AU/CC/CX respectively).
+     * +358 and +262 are the critical cases: the order of the data table would otherwise resolve +358 to AX
+     * (Aland Islands) instead of FI (Finland), and +262 to YT (Mayotte) instead of RE (Reunion). +44 and +61
+     * are additional coverage (GB/GG/IM/JE and AU/CC/CX respectively).
      */
     public function test_reverse_lookup_shared_code_uses_canonical_region(): void {
         $this->assertSame('FI', phone::get_country_alpha_from_code('358'));
@@ -452,14 +466,12 @@ final class profile_field_phone_test extends advanced_testcase {
     }
 
     /**
-     * A calling code whose libphonenumber-canonical region is not part of this plugin's supported
-     * country data must resolve to null, not to some other region and not to the unsupported region
-     * itself. +247's canonical region is AC (Ascension Island), which Issue #6 deliberately keeps
-     * unsupported - this proves Issue #8 does not silently implement Issue #6.
+     * The calling code of Ascension Island resolves to it.
      */
-    public function test_reverse_lookup_canonical_region_outside_plugin_data_is_null(): void {
-        $this->assertNull(phone::get_country_alpha_from_code('247'));
-        $this->assertArrayNotHasKey('AC', data::PHONE_DATA);
+    public function test_reverse_lookup_ascension_island(): void {
+        $this->assertSame('AC', phone::get_country_alpha_from_code('247'));
+        $this->assertSame(247, phone::get_phone_code_from_country('AC'));
+        $this->assertSame(44, phone::get_phone_code_from_country('GG'));
     }
 
     /**
@@ -474,8 +486,7 @@ final class profile_field_phone_test extends advanced_testcase {
 
     /**
      * add_phone_to_form() resolves a numeric default-country hint to the canonical alpha-2 region via
-     * the real MoodleQuickForm lifecycle, the same mechanism exercised for the locked-field fix in
-     * Issue #5's tests.
+     * the real MoodleQuickForm lifecycle, the same mechanism exercised for the locked field.
      */
     public function test_add_phone_to_form_numeric_default_country(): void {
         $this->resetAfterTest();
@@ -497,5 +508,281 @@ final class profile_field_phone_test extends advanced_testcase {
         $this->assertSame('IR', $result['alpha2']);
         $this->assertSame(98, $result['code']);
         $this->assertSame('9123236806', $result['number']);
+    }
+
+    /**
+     * Strings as they may come from a CSV file or a web service.
+     *
+     * @return array[]
+     */
+    public static function import_string_provider(): array {
+        return [
+            'US with plus'   => ['+12015550123', '(US)-1-2015550123'],
+            'GB with plus'   => ['+447400123456', '(GB)-44-7400123456'],
+            'GB with zeros'  => ['00447400123456', '(GB)-44-7400123456'],
+            'Local number'   => ['01001234567', '(EG)-20-1001234567'],
+            'Arabic digits'  => ['٠١٠٠١٢٣٤٥٦٧', '(EG)-20-1001234567'],
+            'Alpha2 prefix'  => ['DE-1734567890', '(DE)-49-1734567890'],
+            'Not a number'   => ['rubbish', ''],
+        ];
+    }
+
+    /**
+     * Imported strings are converted to the internal format on an Egyptian site.
+     *
+     * @dataProvider import_string_provider
+     * @param string $input
+     * @param string $expected
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('import_string_provider')]
+    public function test_import_string(string $input, string $expected): void {
+        $this->resetAfterTest();
+        set_config('country', 'EG');
+        $field = $this->create_field();
+
+        $this->assertSame($expected, $field->edit_save_data_preprocess($input, new stdClass()));
+    }
+
+    /**
+     * Different ways of writing the same number in the form.
+     *
+     * @return array[]
+     */
+    public static function form_number_provider(): array {
+        return [
+            'Plain'        => ['1001234567'],
+            'Spaces'       => ['100 123 4567'],
+            'Trunk zero'   => ['01001234567'],
+            'Plus code'    => ['+201001234567'],
+            'Zeros code'   => ['0020 100 123 4567'],
+        ];
+    }
+
+    /**
+     * The submitted array is normalised.
+     *
+     * @dataProvider form_number_provider
+     * @param string $number
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('form_number_provider')]
+    public function test_form_array_is_normalised(string $number): void {
+        $this->resetAfterTest();
+        $field = $this->create_field(['param3' => 1]);
+
+        $actual = $field->edit_save_data_preprocess(['code' => 'EG', 'number' => $number], new stdClass());
+
+        $this->assertSame('(EG)-20-1001234567', $actual);
+    }
+
+    /**
+     * A number with the calling code of another country is rejected.
+     */
+    public function test_mismatched_country_is_rejected(): void {
+        $this->resetAfterTest();
+        $field = $this->create_field();
+        $data = ['code' => 'EG', 'number' => '+447400123456'];
+
+        $this->assertSame('', $field->edit_save_data_preprocess($data, new stdClass()));
+        $errors = $field->edit_validate_field((object)['id' => 123, $field->inputname => $data]);
+        $this->assertArrayHasKey($field->inputname, $errors);
+    }
+
+    /**
+     * Numbers which are not mobiles.
+     *
+     * @return array[]
+     */
+    public static function not_mobile_provider(): array {
+        return [
+            'GB landline'  => ['GB', '2079460000', '7400123456'],
+            'EG not valid' => ['EG', '1999999999', '1001234567'],
+        ];
+    }
+
+    /**
+     * A mobile only field rejects other numbers and shows an example.
+     *
+     * @dataProvider not_mobile_provider
+     * @param string $alpha2
+     * @param string $number
+     * @param string $example
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('not_mobile_provider')]
+    public function test_mobile_only_rejects_other_numbers(string $alpha2, string $number, string $example): void {
+        $this->resetAfterTest();
+        $field = $this->create_field(['param3' => 1]);
+        $data = ['code' => $alpha2, 'number' => $number];
+
+        $this->assertSame('', $field->edit_save_data_preprocess($data, new stdClass()));
+        $errors = $field->edit_validate_field((object)['id' => 123, $field->inputname => $data]);
+        $this->assertSame(
+            get_string('invalidmobileexample', 'profilefield_phone', $example),
+            $errors[$field->inputname]
+        );
+    }
+
+    /**
+     * The leading zero of the Italian numbers is a part of them.
+     */
+    public function test_italian_leading_zero_is_kept(): void {
+        $this->resetAfterTest();
+        $field = $this->create_field();
+
+        $stored = $field->edit_save_data_preprocess(['code' => 'IT', 'number' => '0612345678'], new stdClass());
+        $this->assertSame('(IT)-39-0612345678', $stored);
+
+        $field->set_user_data($stored);
+        $this->assertSame('+390612345678', $field->display_data());
+    }
+
+    /**
+     * Stored data are never output as HTML.
+     */
+    public function test_display_data_escapes_html(): void {
+        $this->resetAfterTest();
+        $field = $this->create_field();
+        $html = '<script>alert(1)</script>';
+
+        $field->set_user_data($html);
+        $this->assertSame(s($html), $field->display_data());
+
+        // The data changed from outside.
+        $field->data = '"><img src=x>';
+        $this->assertStringNotContainsString('<img', $field->display_data());
+    }
+
+    /**
+     * The same instance could be used for several users.
+     */
+    public function test_instance_reused_for_several_users(): void {
+        $this->resetAfterTest();
+        $field = $this->create_field();
+
+        $field->set_user_data('(EG)-20-1001234567');
+        $this->assertSame('+201001234567', $field->display_data());
+
+        $field->set_user_data('(GB)-44-7400123456');
+        $this->assertSame('+447400123456', $field->display_data());
+        $this->assertSame('GB', $field->alpha2);
+
+        $field->set_user_data('');
+        $this->assertSame('', $field->display_data());
+        $this->assertSame('', (string)$field->number);
+    }
+
+    /**
+     * Save a number of a user through the profile API.
+     *
+     * @param  int    $userid
+     * @param  string $inputname
+     * @param  string $number Egyptian number, empty to remove it.
+     */
+    private function save_number(int $userid, string $inputname, string $number): void {
+        $usernew = (object)['id' => $userid, $inputname => ['code' => 'EG', 'number' => $number]];
+        profile_save_data($usernew);
+    }
+
+    /**
+     * The associated user field follows the profile field.
+     */
+    public function test_linked_phone1_follows_the_field(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $inputname = $this->create_field(['param4' => 'phone1'])->inputname;
+        $user = $this->getDataGenerator()->create_user();
+        $phone1 = fn(): string => (string)$DB->get_field('user', 'phone1', ['id' => $user->id]);
+
+        $this->save_number($user->id, $inputname, '1001234567');
+        $this->assertSame('+201001234567', $phone1());
+
+        // The new number, not the old one.
+        $this->save_number($user->id, $inputname, '1112345678');
+        $this->assertSame('+201112345678', $phone1());
+
+        // Removed along with the field.
+        $this->save_number($user->id, $inputname, '');
+        $this->assertSame('', $phone1());
+
+        // A number changed by something else is not cleared.
+        $this->save_number($user->id, $inputname, '1001234567');
+        $DB->set_field('user', 'phone1', '12345', ['id' => $user->id]);
+        $this->save_number($user->id, $inputname, '');
+        $this->assertSame('12345', $phone1());
+    }
+
+    /**
+     * Insert the data of a user as it is.
+     *
+     * @param int    $userid
+     * @param int    $fieldid
+     * @param string $data
+     */
+    private function insert_data(int $userid, int $fieldid, string $data): void {
+        global $DB;
+        $DB->insert_record('user_info_data', [
+            'userid'     => $userid,
+            'fieldid'    => $fieldid,
+            'data'       => $data,
+            'dataformat' => 0,
+        ]);
+    }
+
+    /**
+     * A stored number which is not valid any more is kept as long as it is not changed.
+     */
+    public function test_unchanged_invalid_number_is_kept(): void {
+        $this->resetAfterTest();
+        $fieldid = $this->getDataGenerator()->create_custom_profile_field([
+            'datatype' => 'phone',
+            'name' => 'Phone',
+            'shortname' => 'phone',
+        ])->id;
+        $user = $this->getDataGenerator()->create_user();
+        $this->insert_data($user->id, $fieldid, '(EG)-20-123');
+        $field = new profile_field_phone($fieldid, $user->id);
+
+        $same = ['code' => 'EG', 'number' => '123'];
+        $this->assertSame([], $field->edit_validate_field((object)['id' => $user->id, $field->inputname => $same]));
+        $this->assertSame('(EG)-20-123', $field->edit_save_data_preprocess($same, new stdClass()));
+
+        $changed = ['code' => 'EG', 'number' => '1234'];
+        $errors = $field->edit_validate_field((object)['id' => $user->id, $field->inputname => $changed]);
+        $this->assertArrayHasKey($field->inputname, $errors);
+        $this->assertSame('', $field->edit_save_data_preprocess($changed, new stdClass()));
+    }
+
+    /**
+     * Older versions stored the number with the trunk prefix, which is still the same number.
+     */
+    public function test_unique_finds_the_old_stored_form(): void {
+        $this->resetAfterTest();
+        $fieldid = $this->getDataGenerator()->create_custom_profile_field([
+            'datatype' => 'phone',
+            'name' => 'Phone',
+            'shortname' => 'phone',
+            'forceunique' => 1,
+        ])->id;
+        $user1 = $this->getDataGenerator()->create_user();
+        $user2 = $this->getDataGenerator()->create_user();
+        $this->insert_data($user1->id, $fieldid, '(EG)-20-01001234567');
+
+        $field = new profile_field_phone($fieldid, $user2->id);
+        $data = ['code' => 'EG', 'number' => '1001234567'];
+        $errors = $field->edit_validate_field((object)['id' => $user2->id, $field->inputname => $data]);
+
+        $this->assertSame(get_string('valuealreadyused'), $errors[$field->inputname]);
+    }
+
+    /**
+     * A local number in an imported file belongs to the country of the user, not of the site.
+     */
+    public function test_import_uses_the_country_of_the_user(): void {
+        $this->resetAfterTest();
+        set_config('country', 'EG');
+
+        $user = $this->getDataGenerator()->create_user(['country' => 'GB']);
+        $field = $this->create_field(['param3' => 1], $user->id);
+
+        $this->assertSame('(GB)-44-7400123456', $field->edit_save_data_preprocess('07400123456', new stdClass()));
     }
 }

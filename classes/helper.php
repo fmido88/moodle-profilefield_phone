@@ -77,7 +77,7 @@ class helper {
         if (empty($user)) {
             $user = clone $USER;
         } else if (\is_int($user)) {
-            $user = \core\user::get_user($user, '*', MUST_EXIST);
+            $user = \core_user::get_user($user, '*', MUST_EXIST);
         }
 
         $phones = [
@@ -124,8 +124,9 @@ class helper {
         $wanted = self::get_searchable_numbers($phone, $code);
 
         if ($wanted) {
-            // Narrow the search by the last digits, then compare the whole numbers.
-            $tail = '%' . substr(reset($wanted), -7);
+            // Narrow the search by the last digits, then compare the whole numbers. Only four, as the shortest
+            // national numbers have four digits and the longer numbers may be stored with separators.
+            $tail = '%' . substr(reset($wanted), -4);
             $userfields = 'u.deleted = 0 AND (' . $DB->sql_like('u.phone1', ':phone1') . ' OR ' .
                 $DB->sql_like('u.phone2', ':phone2') . ')';
             $stored = [];

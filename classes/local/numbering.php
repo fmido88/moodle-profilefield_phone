@@ -18,6 +18,7 @@ namespace profilefield_phone\local;
 
 use libphonenumber\PhoneNumberFormat;
 use libphonenumber\PhoneNumberType;
+use libphonenumber\ValidationResult;
 use profilefield_phone\helper;
 
 /**
@@ -134,7 +135,9 @@ class numbering {
         }
 
         if ($level === self::POSSIBLE) {
-            $accepted = $util->isPossibleNumberForType($phone, PhoneNumberType::FIXED_LINE_OR_MOBILE);
+            // Numbers without the area code are possible only for local calls, so they are not accepted.
+            $reason = $util->isPossibleNumberForTypeWithReason($phone, PhoneNumberType::FIXED_LINE_OR_MOBILE);
+            $accepted = $reason === ValidationResult::IS_POSSIBLE;
         } else {
             $accepted = $util->isValidNumber($phone);
         }

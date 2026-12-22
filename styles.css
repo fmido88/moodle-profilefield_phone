@@ -91,7 +91,6 @@
     padding: 0.5rem;
     border: 1px solid rgba(0, 0, 0, 0.2);
     border-radius: 0.5rem;
-    background-color: #fff;
     background-color: var(--bs-body-bg, #fff);
     box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
 }
@@ -119,7 +118,6 @@
 }
 
 .profilefield-phone-country.active {
-    background-color: #0f6cbf;
     background-color: var(--bs-primary, #0f6cbf);
     color: #fff;
 }
