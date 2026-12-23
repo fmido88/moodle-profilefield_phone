@@ -109,6 +109,8 @@ class PhoneField {
         while (!container.contains(this.input)) {
             container = container.parentElement;
         }
+        // These classes put the number in another line in the small screens.
+        container.classList.remove('d-flex', 'flex-wrap', 'align-items-center');
         container.classList.add('profilefield-phone-control');
 
         this.registerEvents();

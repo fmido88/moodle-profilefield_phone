@@ -1,14 +1,16 @@
 /* The country and the number are one control, always from left to right, so Moodle must not flip these rules. */
 /* rtl:begin:ignore */
 .profilefield-phone-control {
+    display: flex;
     direction: ltr;
-    flex-wrap: nowrap;
     align-items: flex-start;
     max-width: 26rem;
 }
 
-.profilefield-phone-control > .fitem {
-    margin: 0;
+/* Boost forces a margin on the elements inside the groups. */
+.mform .fitem .profilefield-phone-control > .fitem {
+    /* stylelint-disable-next-line declaration-no-important */
+    margin: 0 !important;
 }
 
 .profilefield-phone-control > .fitem:last-child {
