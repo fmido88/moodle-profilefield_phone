@@ -30,7 +30,7 @@
 }
 
 /* Kept in the page for the form validation, which moves the focus to it. */
-.profilefield-phone-select {
+.profilefield-phone-control .profilefield-phone-select {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -44,7 +44,7 @@
     position: relative;
 }
 
-.profilefield-phone-toggle {
+.profilefield-phone-control .profilefield-phone-toggle {
     display: flex;
     align-items: center;
     gap: 0.4rem;
@@ -57,7 +57,7 @@
     cursor: pointer;
 }
 
-.profilefield-phone-toggle:focus {
+.profilefield-phone-control .profilefield-phone-toggle:focus {
     position: relative;
     z-index: 1;
 }
