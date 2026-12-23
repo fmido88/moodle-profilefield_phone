@@ -13,10 +13,6 @@
     margin: 0 !important;
 }
 
-.profilefield-phone-control > .fitem > span {
-    display: flex;
-}
-
 .profilefield-phone-control > .fitem:last-child {
     flex: 1 1 auto;
     min-width: 0;

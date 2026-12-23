@@ -111,6 +111,10 @@ class PhoneField {
         }
         // These classes put the number in another line in the small screens.
         container.classList.remove('d-flex', 'flex-wrap', 'align-items-center');
+        // The group separator is a non-breaking space, which leaves a gap between the two parts.
+        Array.from(container.childNodes)
+            .filter(node => node.nodeType === Node.TEXT_NODE)
+            .forEach(node => node.remove());
         container.classList.add('profilefield-phone-control');
 
         this.registerEvents();
